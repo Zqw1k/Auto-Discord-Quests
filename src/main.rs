@@ -31,6 +31,34 @@ fn main() -> eframe::Result<()> {
     }
 
     #[cfg(debug_assertions)]
+    if let Some(index) = std::env::args().position(|arg| arg == "--science-probe") {
+        let args: Vec<String> = std::env::args().collect();
+        let count = args
+            .get(index + 1)
+            .and_then(|value| value.parse::<usize>().ok())
+            .unwrap_or(2);
+        let hours = args
+            .get(index + 2)
+            .and_then(|value| value.parse::<f64>().ok())
+            .unwrap_or(1.0);
+        println!("paste the account token and press Enter:");
+        let mut token = String::new();
+        std::io::stdin().read_line(&mut token).expect("read token");
+        let cookie = std::env::var("QUESTPILOT_CF_CLEARANCE")
+            .ok()
+            .filter(|value| !value.is_empty());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("create runtime");
+        match runtime.block_on(discord::science::probe(token.trim(), count, hours, cookie)) {
+            Ok(summary) => println!("ok: {summary}"),
+            Err(error) => println!("error: {error}"),
+        }
+        return Ok(());
+    }
+
+    #[cfg(debug_assertions)]
     if std::env::args().any(|arg| arg == "--detect-tokens") {
         for found in discord::token::detect() {
             let preview: String = found.token.chars().take(6).collect();

@@ -405,6 +405,51 @@ fn uuid4() -> String {
     )
 }
 
+#[cfg(debug_assertions)]
+/// Debug-only live check: send one batch with the real endpoint and report the
+/// HTTP status. The token is read from stdin by `--science-probe`.
+pub async fn probe(
+    token: &str,
+    count: usize,
+    hours: f64,
+    cookie: Option<String>,
+) -> Result<String> {
+    let api = crate::discord::DiscordApi::new(token)?;
+    let user = api.get_me().await?;
+    println!("account: {}", user.handle());
+
+    let analytics_token = api.analytics_token().await?;
+    println!("analytics token: {} chars", analytics_token.len());
+
+    let all_games = catalog().await?;
+    println!("catalog: {} games", all_games.len());
+
+    let games = pick_games(&all_games, count.clamp(1, 50));
+    let duration_ms = (hours.clamp(0.0, 24.0) * 3_600_000.0).round() as u64;
+    let session = Session::new(token.to_string(), user.id, cookie, analytics_token);
+    let poster = Poster::new(&session)?;
+    let mut builder = EventBuilder::new(&session);
+
+    let mut events = Vec::with_capacity(games.len() * 3);
+    for game in &games {
+        events.extend(builder.events_for(game, duration_ms));
+        println!(
+            "  session: {} ({}) for {} ms",
+            game.name, game.exe, duration_ms
+        );
+    }
+
+    println!("posting {} events…", events.len());
+    let (status, body) = poster.post(&events).await;
+    if (200..300).contains(&status) {
+        println!("accepted: HTTP {status}");
+        Ok(format!("{} events accepted", events.len()))
+    } else {
+        println!("rejected: HTTP {status} {body}");
+        Err(anyhow!("science rejected the batch (HTTP {status})"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

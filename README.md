@@ -81,7 +81,8 @@ $env:QUESTPILOT_DEMO_VIEW = "logs"  # quests | badges | empty | settings | logs 
 cargo run
 ```
 
-Debug builds also accept `--detect-tokens`, `--detect-accounts` and `--cdp-signin`.
+Debug builds also accept `--detect-tokens`, `--detect-accounts`, `--cdp-signin` and `--science-probe
+[games] [hours]` (paste a token on stdin).
 
 ## Getting your token
 
