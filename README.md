@@ -46,6 +46,18 @@ Gatekeeper may warn.
 - Progress bars tick every second and settle on Discord's own numbers.
 - One window at a time: launching again focuses the existing window.
 
+## Badges
+
+The **Badges** tab fills the played-game counters on your profile. For each selected game it sends the same
+three events the desktop client reports to `/science` (open heartbeat, launch, close heartbeat), batched 50
+at a time. Nothing is installed or launched.
+
+![Badges tab](docs/screenshots/badges.png)
+
+- Pick how many games and how long each session claims to be, then **Start**; **Stop** ends the run.
+- A `cf_clearance` cookie is only needed if Discord answers with a Cloudflare challenge; it stays in RAM.
+- This is not a quest and carries a higher ban risk than quest automation.
+
 ## Build
 
 Requires stable Rust. `cargo build --release` on Linux/macOS and Windows with Visual Studio Build Tools.
@@ -65,7 +77,7 @@ Demo mode (no token, no network):
 
 ```powershell
 $env:QUESTPILOT_DEMO = "1"
-$env:QUESTPILOT_DEMO_VIEW = "logs"  # quests | empty | settings | logs | help | login | logout
+$env:QUESTPILOT_DEMO_VIEW = "logs"  # quests | badges | empty | settings | logs | help | login | logout
 cargo run
 ```
 
@@ -99,6 +111,7 @@ src/
   discord/
     api.rs             REST client
     fingerprint.rs     executable fingerprint
+    science.rs         badge game sessions
     token.rs           local token detection (Windows, DPAPI)
     cdp.rs             DevTools sign-in (Windows)
 .github/workflows/     CI and release packaging

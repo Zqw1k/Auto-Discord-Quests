@@ -19,7 +19,7 @@ const ELECTRON_VERSION: &str = "44.9.3";
 const CLIENT_BUILD_NUMBER: u64 = 657850;
 const NATIVE_BUILD_NUMBER: u64 = 97026;
 
-fn user_agent() -> String {
+pub(crate) fn user_agent() -> String {
     format!(
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) \
          discord/{CLIENT_VERSION} Chrome/{CHROME_VERSION} Electron/{ELECTRON_VERSION} \
@@ -27,7 +27,7 @@ fn user_agent() -> String {
     )
 }
 
-fn super_properties() -> String {
+pub(crate) fn super_properties_value() -> Value {
     json!({
         "os": "Windows",
         "browser": "Discord Client",
@@ -45,7 +45,10 @@ fn super_properties() -> String {
         "native_build_number": NATIVE_BUILD_NUMBER,
         "client_event_source": Value::Null,
     })
-    .to_string()
+}
+
+fn super_properties() -> String {
+    super_properties_value().to_string()
 }
 
 #[derive(Debug, Clone)]
@@ -214,6 +217,21 @@ impl DiscordApi {
             .await
             .map_err(anyhow::Error::from)?;
         Ok(User::from_json(&value))
+    }
+
+    /// The token `/science` validates. It is separate from the login token and
+    /// only returned when explicitly requested.
+    pub async fn analytics_token(&self) -> Result<String> {
+        let value = self
+            .send(Method::GET, "/users/@me?with_analytics_token=true", None)
+            .await
+            .map_err(anyhow::Error::from)?;
+        value
+            .get("analytics_token")
+            .and_then(Value::as_str)
+            .filter(|token| !token.is_empty())
+            .map(str::to_string)
+            .ok_or_else(|| anyhow!("Discord did not return an analytics token"))
     }
 
     pub async fn get_quests(&self) -> Result<Vec<Quest>> {

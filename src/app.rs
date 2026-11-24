@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
     Quests,
+    Badges,
     Settings,
     Logs,
 }
@@ -121,6 +122,16 @@ pub struct App {
     toast: Option<Toast>,
     show_help: bool,
     was_focused: bool,
+    badge_catalog: usize,
+    badge_catalog_error: Option<String>,
+    badge_loading: bool,
+    badge_count: usize,
+    badge_hours: f64,
+    badge_cookie: String,
+    badge_sent: usize,
+    badge_target: usize,
+    badge_running: bool,
+    badge_stopping: bool,
 }
 
 impl App {
@@ -157,6 +168,16 @@ impl App {
             toast: None,
             show_help: false,
             was_focused: false,
+            badge_catalog: 0,
+            badge_catalog_error: None,
+            badge_loading: false,
+            badge_count: 20,
+            badge_hours: 2.0,
+            badge_cookie: String::new(),
+            badge_sent: 0,
+            badge_target: 0,
+            badge_running: false,
+            badge_stopping: false,
         };
         app.seed_demo();
         app
@@ -260,6 +281,12 @@ impl App {
         if std::env::var("QUESTPILOT_DEMO_VIEW").as_deref() == Ok("logout") {
             self.confirm_logout = true;
         }
+        if std::env::var("QUESTPILOT_DEMO_VIEW").as_deref() == Ok("badges") {
+            self.badge_catalog = 2_864;
+            self.badge_sent = 8;
+            self.badge_target = 20;
+            self.badge_running = true;
+        }
         if std::env::var("QUESTPILOT_DEMO_VIEW").as_deref() == Ok("login") {
             self.user = None;
             self.accounts = vec![
@@ -298,6 +325,7 @@ impl App {
         match std::env::var("QUESTPILOT_DEMO_VIEW").as_deref() {
             Ok("settings") => self.view = View::Settings,
             Ok("logs") => self.view = View::Logs,
+            Ok("badges") => self.view = View::Badges,
             _ => self.view = View::Quests,
         }
     }
@@ -417,6 +445,44 @@ impl App {
                 }
                 Event::ClaimFailed(error) => {
                     self.toast(error, ToastKind::Error);
+                }
+                Event::BadgeCatalog(result) => {
+                    self.badge_loading = false;
+                    match result {
+                        Ok(total) => {
+                            self.badge_catalog = total;
+                            self.badge_catalog_error = None;
+                        }
+                        Err(error) => {
+                            self.badge_catalog_error = Some(error.clone());
+                            self.toast(error, ToastKind::Error);
+                        }
+                    }
+                }
+                Event::BadgeProgress { done, total } => {
+                    self.badge_sent = done;
+                    self.badge_target = total;
+                }
+                Event::BadgeDone {
+                    sent,
+                    total,
+                    error,
+                    cancelled,
+                } => {
+                    self.badge_running = false;
+                    self.badge_stopping = false;
+                    self.badge_sent = sent;
+                    self.badge_target = total;
+                    if let Some(error) = error {
+                        self.toast(error, ToastKind::Error);
+                    } else if cancelled {
+                        self.toast(
+                            format!("Badge run stopped after {sent} game(s)."),
+                            ToastKind::Info,
+                        );
+                    } else {
+                        self.toast(format!("Sent {sent} badge session(s)."), ToastKind::Success);
+                    }
                 }
             }
         }
@@ -619,6 +685,10 @@ impl App {
         self.running = None;
         self.stopping = false;
         self.shown_progress.clear();
+        self.badge_cookie.clear();
+        self.badge_running = false;
+        self.badge_stopping = false;
+        self.badge_sent = 0;
         self.view = View::Quests;
     }
 
@@ -658,6 +728,29 @@ impl App {
         self.toast(format!("Queued {} quests.", queue.len()), ToastKind::Info);
         self.worker
             .send(Command::StartQueue(queue, self.settings.clone()));
+    }
+
+    fn start_badges(&mut self) {
+        if self.badge_running {
+            return;
+        }
+        self.badge_running = true;
+        self.badge_stopping = false;
+        self.badge_sent = 0;
+        self.badge_target = self.badge_count;
+        self.worker.send(Command::StartBadges(worker::BadgeOptions {
+            count: self.badge_count,
+            hours: self.badge_hours,
+            cookie: self.badge_cookie.trim().to_string(),
+        }));
+    }
+
+    fn stop_badges(&mut self) {
+        if !self.badge_running || self.badge_stopping {
+            return;
+        }
+        self.badge_stopping = true;
+        self.worker.send(Command::StopBadges);
     }
 
     fn save_settings(&mut self) {
@@ -1134,6 +1227,13 @@ impl App {
                     if nav_tab(ui, "Quests", self.view == View::Quests).clicked() {
                         self.view = View::Quests;
                     }
+                    if nav_tab(ui, "Badges", self.view == View::Badges).clicked() {
+                        self.view = View::Badges;
+                        if self.badge_catalog == 0 && !self.badge_loading {
+                            self.badge_loading = true;
+                            self.worker.send(Command::BadgeCatalog);
+                        }
+                    }
                     if nav_tab(ui, "Settings", self.view == View::Settings).clicked() {
                         self.view = View::Settings;
                     }
@@ -1311,6 +1411,7 @@ impl App {
                                 ui.add_space(24.0);
                                 match self.view {
                                     View::Quests => self.quests_page(ui),
+                                    View::Badges => self.badges_page(ui),
                                     View::Settings => self.settings_page(ui),
                                     View::Logs => self.logs_page(ui, context),
                                 }
@@ -1673,6 +1774,245 @@ impl App {
             None => {}
         }
         ui.add_space(10.0);
+    }
+
+    fn badges_page(&mut self, ui: &mut Ui) {
+        if self.badge_catalog == 0 && !self.badge_loading && self.badge_catalog_error.is_none() {
+            self.badge_loading = true;
+            self.worker.send(Command::BadgeCatalog);
+        }
+
+        ui.label(RichText::new("Badges").font(theme::bold(25.0)).color(TEXT));
+        ui.add_space(1.0);
+        ui.label(
+            RichText::new("Report game sessions to fill Discord's played-game badges.")
+                .font(theme::regular(12.5))
+                .color(TEXT_SOFT),
+        );
+        ui.add_space(18.0);
+
+        Frame::NONE
+            .fill(tint(DANGER, 14))
+            .stroke(Stroke::new(1.0_f32, tint(DANGER, 45)))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::symmetric(16, 14))
+            .show(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    icon(ui, Icon::Alert, DANGER, 16.0);
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new("Higher risk than quests")
+                                .font(theme::semibold(12.5))
+                                .color(DANGER),
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(
+                                    "This sends fabricated play sessions to Discord's science endpoint. \
+                                     It is not a quest and can put your account at risk. Sessions are \
+                                     invisible in the Discord client; the badge counters update later.",
+                                )
+                                .font(theme::regular(11.2))
+                                .color(Color32::from_rgb(224, 168, 168)),
+                            )
+                            .wrap(),
+                        );
+                    });
+                });
+            });
+
+        ui.add_space(12.0);
+
+        let mut start = false;
+        let mut stop = false;
+        settings_card(
+            ui,
+            "Run",
+            "Sends sessions in batches of 50, one second apart.",
+            |ui| {
+                let total = if self.badge_target > 0 {
+                    self.badge_target
+                } else {
+                    self.badge_count
+                };
+                let ratio = if total == 0 {
+                    0.0
+                } else {
+                    (self.badge_sent as f32 / total as f32).clamp(0.0, 1.0)
+                };
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(if self.badge_running {
+                            format!("{} / {} games", self.badge_sent, total)
+                        } else if self.badge_sent > 0 {
+                            format!("Last run: {} / {} games", self.badge_sent, total)
+                        } else {
+                            "Ready".to_string()
+                        })
+                        .font(theme::medium(12.5))
+                        .color(TEXT),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if self.badge_running {
+                            if self.badge_stopping {
+                                tag(ui, "Stopping…", MUTED, None);
+                            } else if pill_button(
+                                ui,
+                                "Stop",
+                                Some(Icon::Stop),
+                                tint(DANGER, 20),
+                                DANGER,
+                                Stroke::new(1.0_f32, tint(DANGER, 80)),
+                                0.0,
+                            )
+                            .clicked()
+                            {
+                                stop = true;
+                            }
+                        } else if pill_button(
+                            ui,
+                            "Start",
+                            Some(Icon::Play),
+                            ACCENT,
+                            Color32::WHITE,
+                            Stroke::NONE,
+                            0.0,
+                        )
+                        .clicked()
+                        {
+                            start = true;
+                        }
+                    });
+                });
+                ui.add_space(10.0);
+                progress_bar(ui, ratio, ACCENT);
+            },
+        );
+
+        ui.add_space(12.0);
+
+        let mut retry = false;
+        settings_card(
+            ui,
+            "Sessions",
+            "Each game gets one launch and two heartbeats.",
+            |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Games per run")
+                            .font(theme::medium(12.5))
+                            .color(TEXT_SOFT),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.add(
+                            egui::DragValue::new(&mut self.badge_count)
+                                .range(1..=500)
+                                .speed(1.0),
+                        );
+                    });
+                });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Tracked time per game")
+                            .font(theme::medium(12.5))
+                            .color(TEXT_SOFT),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.add(
+                            egui::DragValue::new(&mut self.badge_hours)
+                                .range(0.5..=24.0)
+                                .speed(0.5)
+                                .suffix(" h"),
+                        );
+                    });
+                });
+                ui.add_space(10.0);
+
+                ui.horizontal(|ui| {
+                    if self.badge_loading {
+                        ui.add(egui::Spinner::new().size(12.0).color(ACCENT));
+                        ui.label(
+                            RichText::new("Loading Discord's game catalog…")
+                                .font(theme::regular(11.0))
+                                .color(MUTED),
+                        );
+                    } else if let Some(error) = &self.badge_catalog_error {
+                        ui.label(
+                            RichText::new(error)
+                                .font(theme::regular(11.0))
+                                .color(WARNING),
+                        );
+                        ui.add_space(6.0);
+                        if pill_button(
+                            ui,
+                            "Retry",
+                            Some(Icon::Refresh),
+                            tint(TEXT, 6),
+                            TEXT_SOFT,
+                            Stroke::new(1.0_f32, BORDER),
+                            0.0,
+                        )
+                        .clicked()
+                        {
+                            retry = true;
+                        }
+                    } else {
+                        ui.label(
+                            RichText::new(format!(
+                                "{} games available in Discord's detection catalog.",
+                                self.badge_catalog
+                            ))
+                            .font(theme::regular(11.0))
+                            .color(MUTED),
+                        );
+                    }
+                });
+
+                ui.add_space(12.0);
+                ui.label(
+                    RichText::new("cf_clearance cookie (optional)")
+                        .font(theme::medium(12.5))
+                        .color(TEXT_SOFT),
+                );
+                ui.add_space(6.0);
+                Frame::NONE
+                    .fill(INPUT)
+                    .stroke(Stroke::new(1.0_f32, BORDER))
+                    .corner_radius(CornerRadius::same(11))
+                    .inner_margin(Margin::symmetric(12, 4))
+                    .show(ui, |ui| {
+                        ui.add_sized(
+                            Vec2::new(ui.available_width(), 34.0),
+                            TextEdit::singleline(&mut self.badge_cookie)
+                                .hint_text("cf_clearance=…")
+                                .frame(false)
+                                .margin(Margin::symmetric(0, 8)),
+                        );
+                    });
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(
+                        "Only needed when Discord answers /science with a Cloudflare challenge. \
+                         Kept in memory, never written to disk.",
+                    )
+                    .font(theme::regular(10.8))
+                    .color(MUTED),
+                );
+            },
+        );
+
+        if retry {
+            self.badge_catalog_error = None;
+            self.badge_loading = true;
+            self.worker.send(Command::BadgeCatalog);
+        }
+        if start {
+            self.start_badges();
+        }
+        if stop {
+            self.stop_badges();
+        }
     }
 
     fn settings_page(&mut self, ui: &mut Ui) {

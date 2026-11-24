@@ -1,6 +1,6 @@
 use crate::config::Settings;
 use crate::discord::fingerprint::{format_executable_path, synthesize_fingerprint};
-use crate::discord::DiscordApi;
+use crate::discord::{science, DiscordApi};
 use crate::models::{Quest, QuestKind, User};
 use anyhow::{anyhow, bail, Result};
 use eframe::egui;
@@ -51,6 +51,17 @@ pub enum Event {
     Stopped,
     Claimed,
     ClaimFailed(String),
+    BadgeCatalog(std::result::Result<usize, String>),
+    BadgeProgress {
+        done: usize,
+        total: usize,
+    },
+    BadgeDone {
+        sent: usize,
+        total: usize,
+        error: Option<String>,
+        cancelled: bool,
+    },
 }
 
 pub enum Command {
@@ -65,6 +76,17 @@ pub enum Command {
     Stop,
     Claim(String),
     UpdateSettings(Settings),
+    BadgeCatalog,
+    StartBadges(BadgeOptions),
+    StopBadges,
+}
+
+/// Inputs for one badge run. The cookie is optional and stays in memory.
+#[derive(Clone, Debug)]
+pub struct BadgeOptions {
+    pub count: usize,
+    pub hours: f64,
+    pub cookie: String,
 }
 
 /// A detected token paired with the account it belongs to.
@@ -201,6 +223,14 @@ enum Finish {
     Done { quest_id: String, claimed: bool },
     Failed(String),
     Stopped,
+    Badges(BadgeOutcome),
+}
+
+struct BadgeOutcome {
+    sent: usize,
+    total: usize,
+    error: Option<String>,
+    cancelled: bool,
 }
 
 struct Worker {
@@ -210,9 +240,12 @@ struct Worker {
     finish_rx: UnboundedReceiver<Finish>,
     api: Option<Arc<DiscordApi>>,
     user: Option<User>,
+    token: Option<String>,
     settings: Settings,
     active: Option<Active>,
     queue: VecDeque<Quest>,
+    badge_running: bool,
+    badge_cancel: Arc<AtomicBool>,
 }
 
 impl Worker {
@@ -230,9 +263,12 @@ impl Worker {
             finish_rx,
             api: None,
             user: None,
+            token: None,
             settings,
             active: None,
             queue: VecDeque::new(),
+            badge_running: false,
+            badge_cancel: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -261,9 +297,11 @@ impl Worker {
             Command::Login(token) => self.login(token).await,
             Command::Logout => {
                 self.cancel_active();
+                self.cancel_badges();
                 self.queue.clear();
                 self.api = None;
                 self.user = None;
+                self.token = None;
                 self.emitter.send(Event::Running(None));
                 self.emitter.log(LogLevel::Info, "Signed out.");
             }
@@ -309,6 +347,63 @@ impl Worker {
             }
             Command::Claim(quest_id) => self.claim(quest_id).await,
             Command::UpdateSettings(settings) => self.settings = settings,
+            Command::BadgeCatalog => self.fetch_badge_catalog(),
+            Command::StartBadges(options) => self.start_badges(options),
+            Command::StopBadges => {
+                if self.badge_running {
+                    self.badge_cancel.store(true, Ordering::SeqCst);
+                    self.emitter.log(LogLevel::Warn, "Stopping the badge run…");
+                }
+            }
+        }
+    }
+
+    fn fetch_badge_catalog(&self) {
+        let emitter = self.emitter.clone();
+        tokio::spawn(async move {
+            let result = science::catalog()
+                .await
+                .map(|games| games.len())
+                .map_err(|error| friendly_error(&error));
+            emitter.send(Event::BadgeCatalog(result));
+        });
+    }
+
+    fn start_badges(&mut self, options: BadgeOptions) {
+        if self.badge_running {
+            self.emitter
+                .log(LogLevel::Warn, "A badge run is already in progress.");
+            return;
+        }
+        let (Some(api), Some(user), Some(token)) =
+            (self.api.clone(), self.user.clone(), self.token.clone())
+        else {
+            let message = "Sign in before starting badge sessions.".to_string();
+            self.emitter.log(LogLevel::Error, message.clone());
+            self.emitter.send(Event::BadgeDone {
+                sent: 0,
+                total: options.count,
+                error: Some(message),
+                cancelled: false,
+            });
+            return;
+        };
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.badge_cancel = cancel.clone();
+        self.badge_running = true;
+
+        let emitter = self.emitter.clone();
+        let finish_tx = self.finish_tx.clone();
+        tokio::spawn(async move {
+            let outcome = run_badges(api, token, user.id, options, emitter, cancel).await;
+            let _ = finish_tx.send(Finish::Badges(outcome));
+        });
+    }
+
+    fn cancel_badges(&mut self) {
+        if self.badge_running {
+            self.badge_cancel.store(true, Ordering::SeqCst);
         }
     }
 
@@ -393,6 +488,7 @@ impl Worker {
                     .log(LogLevel::Success, format!("Connected as {}", user.handle()));
                 self.user = Some(user.clone());
                 self.api = Some(api);
+                self.token = Some(token);
                 self.emitter.send(Event::AuthResult(Ok(user)));
                 self.refresh_quests().await;
             }
@@ -557,6 +653,16 @@ impl Worker {
     }
 
     async fn on_finish(&mut self, finish: Finish) {
+        if let Finish::Badges(outcome) = finish {
+            self.badge_running = false;
+            self.emitter.send(Event::BadgeDone {
+                sent: outcome.sent,
+                total: outcome.total,
+                error: outcome.error,
+                cancelled: outcome.cancelled,
+            });
+            return;
+        }
         if let Some(active) = &self.active {
             if let Ok(mut slot) = active.runner.lock() {
                 slot.take();
@@ -580,6 +686,8 @@ impl Worker {
                 self.emitter.log(LogLevel::Warn, "Quest stopped.");
                 self.emitter.send(Event::Stopped);
             }
+            // Handled before the quest state is cleared.
+            Finish::Badges(_) => {}
         }
 
         self.refresh_quests().await;
@@ -1120,6 +1228,173 @@ async fn run_stream(
         bail!("cancelled");
     }
     bail!("Discord has not confirmed this stream quest yet. Try again in a few minutes.")
+}
+
+/// Sends fake desktop game sessions to `/science`. Each game gets the same
+/// three events the real client sends, batched to keep request counts low.
+async fn run_badges(
+    api: Arc<DiscordApi>,
+    token: String,
+    user_id: String,
+    options: BadgeOptions,
+    emitter: Emitter,
+    cancel: Arc<AtomicBool>,
+) -> BadgeOutcome {
+    let target = options.count.max(1);
+
+    emitter.log(LogLevel::Info, "Loading Discord's game catalog…");
+    let all_games = match science::catalog().await {
+        Ok(games) => games,
+        Err(error) => {
+            let message = format!(
+                "Could not load the game catalog: {}",
+                friendly_error(&error)
+            );
+            emitter.log(LogLevel::Error, message.clone());
+            return BadgeOutcome {
+                sent: 0,
+                total: target,
+                error: Some(message),
+                cancelled: false,
+            };
+        }
+    };
+    if cancel.load(Ordering::SeqCst) {
+        return BadgeOutcome {
+            sent: 0,
+            total: target,
+            error: None,
+            cancelled: true,
+        };
+    }
+    emitter.log(
+        LogLevel::Info,
+        format!("Catalog ready: {} games.", all_games.len()),
+    );
+
+    let analytics_token = match api.analytics_token().await {
+        Ok(token) => token,
+        Err(error) => {
+            let message = format!(
+                "Could not get the analytics token: {}",
+                friendly_error(&error)
+            );
+            emitter.log(LogLevel::Error, message.clone());
+            return BadgeOutcome {
+                sent: 0,
+                total: target,
+                error: Some(message),
+                cancelled: false,
+            };
+        }
+    };
+
+    let cookie_input = options.cookie.trim().to_string();
+    let cookie = (!cookie_input.is_empty()).then(|| cookie_input.clone());
+    let session = science::Session::new(token, user_id, cookie, analytics_token);
+    let poster = match science::Poster::new(&session) {
+        Ok(poster) => poster,
+        Err(error) => {
+            let message = friendly_error(&error);
+            emitter.log(LogLevel::Error, message.clone());
+            return BadgeOutcome {
+                sent: 0,
+                total: target,
+                error: Some(message),
+                cancelled: false,
+            };
+        }
+    };
+    let mut builder = science::EventBuilder::new(&session);
+
+    let games = science::pick_games(&all_games, target);
+    let total = games.len();
+    let duration_ms = (options.hours.clamp(0.0, 24.0) * 3_600_000.0).round() as u64;
+    let batches = total.div_ceil(science::BATCH_SIZE);
+
+    emitter.send(Event::BadgeProgress { done: 0, total });
+    emitter.log(
+        LogLevel::Info,
+        format!(
+            "Sending {total} game session(s) in {batches} batch(es) of up to {}.",
+            science::BATCH_SIZE
+        ),
+    );
+
+    let mut sent = 0usize;
+    let mut error = None;
+    let mut cancelled = false;
+
+    for (index, chunk) in games.chunks(science::BATCH_SIZE).enumerate() {
+        if cancel.load(Ordering::SeqCst) {
+            cancelled = true;
+            break;
+        }
+
+        let mut events = Vec::with_capacity(chunk.len() * 3);
+        for game in chunk {
+            events.extend(builder.events_for(game, duration_ms));
+        }
+
+        let (status, body) = poster.post(&events).await;
+        if (200..300).contains(&status) {
+            sent += chunk.len();
+            emitter.send(Event::BadgeProgress { done: sent, total });
+            emitter.log(
+                LogLevel::Info,
+                format!("Batch {} accepted ({sent}/{total} games).", index + 1),
+            );
+        } else if status == 401 || status == 403 {
+            let hint = if cookie_input.is_empty() {
+                " Sign in again, and paste a fresh cf_clearance cookie if Discord asks for one."
+            } else {
+                " Sign in again and replace the cookie with a fresh one."
+            };
+            let message = format!("Discord rejected the science request (HTTP {status}).{hint}");
+            emitter.log(LogLevel::Error, message.clone());
+            error = Some(message);
+            break;
+        } else if status == 0 {
+            let message = format!("Network error while sending badges: {body}");
+            emitter.log(LogLevel::Error, message.clone());
+            error = Some(message);
+            break;
+        } else {
+            emitter.log(
+                LogLevel::Warn,
+                format!("Batch {} failed (HTTP {status}): {body}", index + 1),
+            );
+        }
+
+        if index + 1 < batches && !sleep_cancellable(&cancel, science::BATCH_DELAY.as_secs()).await
+        {
+            cancelled = true;
+            break;
+        }
+    }
+
+    if cancel.load(Ordering::SeqCst) {
+        cancelled = true;
+    }
+    if error.is_none() {
+        if cancelled {
+            emitter.log(
+                LogLevel::Warn,
+                format!("Badge run stopped after {sent} game(s)."),
+            );
+        } else {
+            emitter.log(
+                LogLevel::Success,
+                format!("Badge run finished: {sent}/{total} games accepted."),
+            );
+        }
+    }
+    BadgeOutcome {
+        sent,
+        total,
+        error,
+        cancelled,
+    }
 }
 
 /// Asks Discord for the quest state until it reports the quest as completed,
