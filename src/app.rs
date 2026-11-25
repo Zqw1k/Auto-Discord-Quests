@@ -128,6 +128,7 @@ pub struct App {
     badge_count: usize,
     badge_hours: f64,
     badge_cookie: String,
+    badge_exe: String,
     badge_sent: usize,
     badge_target: usize,
     badge_running: bool,
@@ -174,6 +175,7 @@ impl App {
             badge_count: 20,
             badge_hours: 2.0,
             badge_cookie: String::new(),
+            badge_exe: String::new(),
             badge_sent: 0,
             badge_target: 0,
             badge_running: false,
@@ -686,6 +688,7 @@ impl App {
         self.stopping = false;
         self.shown_progress.clear();
         self.badge_cookie.clear();
+        self.badge_exe.clear();
         self.badge_running = false;
         self.badge_stopping = false;
         self.badge_sent = 0;
@@ -742,6 +745,7 @@ impl App {
             count: self.badge_count,
             hours: self.badge_hours,
             cookie: self.badge_cookie.trim().to_string(),
+            exe: self.badge_exe.trim().to_string(),
         }));
     }
 
@@ -1970,31 +1974,56 @@ impl App {
                 });
 
                 ui.add_space(12.0);
-                ui.label(
-                    RichText::new("cf_clearance cookie (optional)")
-                        .font(theme::medium(12.5))
-                        .color(TEXT_SOFT),
-                );
-                ui.add_space(6.0);
-                Frame::NONE
-                    .fill(INPUT)
-                    .stroke(Stroke::new(1.0_f32, BORDER))
-                    .corner_radius(CornerRadius::same(11))
-                    .inner_margin(Margin::symmetric(12, 4))
-                    .show(ui, |ui| {
-                        ui.add_sized(
-                            Vec2::new(ui.available_width(), 34.0),
-                            TextEdit::singleline(&mut self.badge_cookie)
-                                .hint_text("cf_clearance=…")
-                                .frame(false)
-                                .margin(Margin::symmetric(0, 8)),
+                ui.horizontal(|ui| {
+                    let gap = 12.0;
+                    let width = ((ui.available_width() - gap) * 0.5).max(140.0);
+                    let field = |ui: &mut Ui, title: &str, hint: &str, text: &mut String| {
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(width, 62.0),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                ui.label(
+                                    RichText::new(title)
+                                        .font(theme::medium(12.5))
+                                        .color(TEXT_SOFT),
+                                );
+                                ui.add_space(6.0);
+                                Frame::NONE
+                                    .fill(INPUT)
+                                    .stroke(Stroke::new(1.0_f32, BORDER))
+                                    .corner_radius(CornerRadius::same(11))
+                                    .inner_margin(Margin::symmetric(12, 4))
+                                    .show(ui, |ui| {
+                                        ui.add_sized(
+                                            Vec2::new(width - 24.0, 34.0),
+                                            TextEdit::singleline(text)
+                                                .hint_text(hint)
+                                                .frame(false)
+                                                .margin(Margin::symmetric(0, 8)),
+                                        );
+                                    });
+                            },
                         );
-                    });
+                    };
+                    field(
+                        ui,
+                        "cf_clearance cookie (optional)",
+                        "cf_clearance=…",
+                        &mut self.badge_cookie,
+                    );
+                    ui.add_space(gap);
+                    field(
+                        ui,
+                        "Game executable (optional)",
+                        "Auto-detect",
+                        &mut self.badge_exe,
+                    );
+                });
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new(
-                        "Only needed when Discord answers /science with a Cloudflare challenge. \
-                         Kept in memory, never written to disk.",
+                        "Optional: the cookie is only for Cloudflare challenges; the executable makes \
+                         launches carry a real fingerprint. Both stay in memory.",
                     )
                     .font(theme::regular(10.8))
                     .color(MUTED),

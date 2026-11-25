@@ -31,6 +31,18 @@ fn main() -> eframe::Result<()> {
     }
 
     #[cfg(debug_assertions)]
+    if let Some(index) = std::env::args().position(|arg| arg == "--fingerprint-probe") {
+        let exe = std::env::args().nth(index + 1).unwrap_or_default();
+        let result = discord::science::resolve_fingerprint("123456789012345678", &exe, &[]);
+        println!("source: {}", result.source);
+        match result.value {
+            Some(value) => println!("fingerprint: {value} ({} chars)", value.len()),
+            None => println!("fingerprint: none"),
+        }
+        return Ok(());
+    }
+
+    #[cfg(debug_assertions)]
     if let Some(index) = std::env::args().position(|arg| arg == "--science-probe") {
         let args: Vec<String> = std::env::args().collect();
         let count = args

@@ -87,6 +87,8 @@ pub struct BadgeOptions {
     pub count: usize,
     pub hours: f64,
     pub cookie: String,
+    /// Optional path to a signed game executable; empty means auto-detect.
+    pub exe: String,
 }
 
 /// A detected token paired with the account it belongs to.
@@ -1291,7 +1293,43 @@ async fn run_badges(
 
     let cookie_input = options.cookie.trim().to_string();
     let cookie = (!cookie_input.is_empty()).then(|| cookie_input.clone());
-    let session = science::Session::new(token, user_id, cookie, analytics_token);
+
+    emitter.log(
+        LogLevel::Info,
+        "Looking for a real game executable to fingerprint…",
+    );
+    let fingerprint = {
+        let user_id = user_id.clone();
+        let exe = options.exe.clone();
+        let games = all_games.clone();
+        tokio::task::spawn_blocking(move || science::resolve_fingerprint(&user_id, &exe, &games))
+            .await
+            .unwrap_or_else(|_| science::Fingerprint {
+                value: None,
+                source: "the scan failed".to_string(),
+            })
+    };
+    match &fingerprint.value {
+        Some(_) => emitter.log(
+            LogLevel::Info,
+            format!("Fingerprint: real, taken from {}.", fingerprint.source),
+        ),
+        None => emitter.log(
+            LogLevel::Info,
+            format!(
+                "Fingerprint: synthetic ({}). Game count may not credit.",
+                fingerprint.source
+            ),
+        ),
+    }
+
+    let session = science::Session::with_fingerprint(
+        token,
+        user_id,
+        cookie,
+        analytics_token,
+        fingerprint.value,
+    );
     let poster = match science::Poster::new(&session) {
         Ok(poster) => poster,
         Err(error) => {

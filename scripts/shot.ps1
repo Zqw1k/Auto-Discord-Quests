@@ -1,4 +1,4 @@
-param([string]$Out = "shot.png", [string]$View = "", [int]$Demo = 1)
+param([string]$Out = "shot.png", [string]$View = "", [int]$Demo = 1, [int]$Height = 0)
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Drawing
 Add-Type @"
@@ -6,7 +6,9 @@ using System;
 using System.Runtime.InteropServices;
 public class ShotWin {
   [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hWnd, out RECT rect);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
   [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hWnd, IntPtr hdc, uint flags);
+  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int cmd);
   public struct RECT { public int Left, Top, Right, Bottom; }
@@ -27,6 +29,13 @@ if (-not $proc) { throw "QuestPilot window not found" }
 
 $h = [IntPtr]$proc.MainWindowHandle
 [ShotWin]::ShowWindow($h, 9) | Out-Null
+if ($Height -gt 0) {
+  $window = New-Object ShotWin+RECT
+  [ShotWin]::GetWindowRect($h, [ref]$window) | Out-Null
+  $width = $window.Right - $window.Left
+  [ShotWin]::SetWindowPos($h, [IntPtr]::Zero, 0, 0, $width, $Height, 0x0006) | Out-Null
+  Start-Sleep -Milliseconds 700
+}
 [ShotWin]::SetForegroundWindow($h) | Out-Null
 Start-Sleep -Milliseconds 800
 

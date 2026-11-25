@@ -55,6 +55,8 @@ at a time. Nothing is installed or launched.
 ![Badges tab](docs/screenshots/badges.png)
 
 - Pick how many games and how long each session claims to be, then **Start**; **Stop** ends the run.
+- Launch events carry a real fingerprint from an installed signed game (Steam/Epic/Riot auto-detect, or
+  the path you enter); without one a synthetic fingerprint is used.
 - A `cf_clearance` cookie is only needed if Discord answers with a Cloudflare challenge; it stays in RAM.
 - This is not a quest and carries a higher ban risk than quest automation.
 
@@ -81,8 +83,8 @@ $env:QUESTPILOT_DEMO_VIEW = "logs"  # quests | badges | empty | settings | logs 
 cargo run
 ```
 
-Debug builds also accept `--detect-tokens`, `--detect-accounts`, `--cdp-signin` and `--science-probe
-[games] [hours]` (paste a token on stdin).
+Debug builds also accept `--detect-tokens`, `--detect-accounts`, `--cdp-signin`, `--science-probe
+[games] [hours]` (paste a token on stdin) and `--fingerprint-probe [exe]`.
 
 ## Getting your token
 

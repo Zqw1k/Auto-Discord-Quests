@@ -18,6 +18,7 @@ use reqwest::header::{
 use reqwest::Client as HttpClient;
 use serde_json::{json, Value};
 use std::collections::HashSet;
+use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -152,6 +153,57 @@ pub fn pick_games(all: &[Game], count: usize) -> Vec<Game> {
     picks
 }
 
+/// A fingerprint for the whole run, plus where it came from.
+pub struct Fingerprint {
+    /// `None` means "synthesize one per game", the fallback.
+    pub value: Option<String>,
+    pub source: String,
+}
+
+/// Prefers a real fingerprint from a signed game installed on this machine,
+/// matching Discord's catalog when possible, and falls back to the synthetic
+/// layout. Runs on a blocking thread: it scans game folders and signs a file.
+pub fn resolve_fingerprint(user_id: &str, exe: &str, games: &[Game]) -> Fingerprint {
+    let exe = exe.trim();
+    if !exe.is_empty() {
+        return match fingerprint::harvest(user_id, Path::new(exe)) {
+            Ok(value) => Fingerprint {
+                value: Some(value),
+                source: exe.to_string(),
+            },
+            Err(error) => Fingerprint {
+                value: None,
+                source: format!("{exe}: {error}"),
+            },
+        };
+    }
+
+    let names: HashSet<String> = games
+        .iter()
+        .map(|game| {
+            game.exe
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or(&game.exe)
+                .to_ascii_lowercase()
+        })
+        .collect();
+
+    for candidate in fingerprint::installed_game_exes(&names) {
+        if let Ok(value) = fingerprint::harvest(user_id, &candidate) {
+            return Fingerprint {
+                value: Some(value),
+                source: candidate.display().to_string(),
+            };
+        }
+    }
+
+    Fingerprint {
+        value: None,
+        source: "no signed game executable found".to_string(),
+    }
+}
+
 /// Per-run client identity: fresh ids and super properties, never persisted.
 pub struct Session {
     token: String,
@@ -161,14 +213,17 @@ pub struct Session {
     heartbeat_id: String,
     launch_signature: String,
     super_props: String,
+    /// Real fingerprint harvested from an installed game, when one is found.
+    fingerprint: Option<String>,
 }
 
 impl Session {
-    pub fn new(
+    pub fn with_fingerprint(
         token: String,
         user_id: String,
         cookie: Option<String>,
         analytics_token: String,
+        fingerprint: Option<String>,
     ) -> Self {
         let heartbeat_id = uuid4();
         let launch_signature = uuid4();
@@ -190,6 +245,7 @@ impl Session {
             heartbeat_id,
             launch_signature,
             super_props: BASE64.encode(properties.to_string()),
+            fingerprint,
         }
     }
 }
@@ -300,8 +356,15 @@ impl<'a> EventBuilder<'a> {
     }
 
     fn launch(&mut self, game: &Game, now: u64) -> Value {
-        let executable_fingerprint =
-            fingerprint::synthesize_fingerprint(&self.session.user_id, &game.id, &game.exe, true);
+        let executable_fingerprint = match self.session.fingerprint.as_deref() {
+            Some(value) => value.to_string(),
+            None => fingerprint::synthesize_fingerprint(
+                &self.session.user_id,
+                &game.id,
+                &game.exe,
+                true,
+            ),
+        };
         let sequence = self.next_sequence();
 
         json!({
@@ -426,7 +489,18 @@ pub async fn probe(
 
     let games = pick_games(&all_games, count.clamp(1, 50));
     let duration_ms = (hours.clamp(0.0, 24.0) * 3_600_000.0).round() as u64;
-    let session = Session::new(token.to_string(), user.id, cookie, analytics_token);
+    let fingerprint = resolve_fingerprint(&user.id, "", &all_games);
+    match &fingerprint.value {
+        Some(_) => println!("fingerprint: real, {}", fingerprint.source),
+        None => println!("fingerprint: synthetic ({})", fingerprint.source),
+    }
+    let session = Session::with_fingerprint(
+        token.to_string(),
+        user.id,
+        cookie,
+        analytics_token,
+        fingerprint.value,
+    );
     let poster = Poster::new(&session)?;
     let mut builder = EventBuilder::new(&session);
 
@@ -494,7 +568,8 @@ mod tests {
 
     #[test]
     fn a_session_is_three_ordered_events() {
-        let session = Session::new("token".into(), "42".into(), None, "analytics".into());
+        let session =
+            Session::with_fingerprint("token".into(), "42".into(), None, "analytics".into(), None);
         let mut builder = EventBuilder::new(&session);
         let events = builder.events_for(&game("99", "Cool Game"), 7_200_000);
 

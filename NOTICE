@@ -1,7 +1,8 @@
 QuestPilot includes portions derived from
 Masterain98/discord-quest-helper (https://github.com/Masterain98/discord-quest-helper),
 in particular the executable fingerprint construction and path normalization in
-src/discord/fingerprint.rs.
+src/discord/fingerprint.rs, and the fingerprint layout documented by dolfies
+(https://gist.github.com/dolfies/d442777ab8354e18c1a3827e27f85c3a).
 
 Those portions are Copyright (c) 2025 Masterain and licensed under the MIT License:
 
