@@ -361,11 +361,9 @@ impl App {
                 Event::Accounts(found) => {
                     let mut added = 0;
                     for account in found {
-                        if self
-                            .accounts
-                            .iter()
-                            .any(|existing| existing.token == account.token)
-                        {
+                        if self.accounts.iter().any(|existing| {
+                            existing.token == account.token || existing.user.id == account.user.id
+                        }) {
                             continue;
                         }
                         self.accounts.push(SavedAccount {
@@ -631,14 +629,15 @@ impl App {
         });
     }
 
-    /// Pulls tokens straight out of the local Discord profiles (Windows only)
-    /// and asks the worker to look up the account behind each one.
+    /// Pulls tokens out of the local Discord profiles and the logins Sunbird /
+    /// Discord Phoenix stored in Windows Credential Manager (Windows only) and
+    /// asks the worker to look up the account behind each one.
     fn detect_accounts(&mut self) {
         let found = crate::discord::token::detect();
         if found.is_empty() {
             self.toast(
                 if crate::discord::token::supported() {
-                    "No Discord token found on this device."
+                    "No Discord or Sunbird token found on this device."
                 } else {
                     "Token detection is Windows-only for now."
                 },
@@ -2524,6 +2523,17 @@ impl App {
                             egui::Label::new(
                                 RichText::new(
                                     "Never paste your token into untrusted sites. QuestPilot sends it only to discord.com.",
+                                )
+                                .font(theme::regular(10.8))
+                                .color(Color32::from_rgb(224, 191, 137)),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(4.0);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(
+                                    "Using Sunbird? Close this and click Detect on this device; it reads the login Sunbird saved in Windows Credential Manager.",
                                 )
                                 .font(theme::regular(10.8))
                                 .color(Color32::from_rgb(224, 191, 137)),

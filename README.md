@@ -38,8 +38,9 @@ Gatekeeper may warn.
 | `ACHIEVEMENT_IN_*` | Only at the end of the real game/activity | ❌ |
 
 - The token stays in RAM: never written to disk, only sent to `discord.com`.
-- **Detect on this device** (Windows) decrypts the token Discord already stored. **Sign in with the
-  Discord app** reads the live token over a loopback DevTools port. Both run only when you click.
+- **Detect on this device** (Windows) decrypts the token Discord already stored and reads Sunbird /
+  Discord Phoenix logins from Windows Credential Manager. **Sign in with the Discord app** reads the
+  live token over a loopback DevTools port. Both run only when you click.
 - Saved accounts show the real name, @handle and avatar; signing out asks for confirmation.
 - **Do all** queues every open quest, with Stop at any time. Optional auto-claim.
 - Filters, search, step-by-step logs, toasts. Expired quests are hidden.
@@ -88,9 +89,10 @@ Debug builds also accept `--detect-tokens`, `--detect-accounts`, `--cdp-signin`,
 
 ## Getting your token
 
-**Windows:** click *Detect on this device* (reads the token Discord stored, decrypted with DPAPI) or
-*Sign in with the Discord app* (restarts Discord with a loopback DevTools port and reads the live token).
-Confirm first; nothing happens at startup.
+**Windows:** click *Detect on this device* (reads the token Discord stored, decrypted with DPAPI, and
+Sunbird / Discord Phoenix logins from Windows Credential Manager) or *Sign in with the Discord app*
+(restarts the Electron Discord app with a loopback DevTools port and reads the live token). For
+Sunbird, use *Detect on this device*. Confirm first; nothing happens at startup.
 
 **Manual:** open Discord, press `Ctrl + Shift + I`, go to **Console** and paste:
 
@@ -115,7 +117,7 @@ src/
     api.rs             REST client
     fingerprint.rs     executable fingerprint
     science.rs         badge game sessions
-    token.rs           local token detection (Windows, DPAPI)
+    token.rs           local token detection (Windows: DPAPI + Credential Manager)
     cdp.rs             DevTools sign-in (Windows)
 .github/workflows/     CI and release packaging
 packaging/ wix/        Linux/macOS/Windows package files

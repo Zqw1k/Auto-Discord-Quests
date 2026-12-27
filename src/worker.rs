@@ -414,7 +414,7 @@ impl Worker {
     /// from.
     async fn resolve_accounts(&mut self, found: Vec<(String, String)>) {
         let total = found.len();
-        let mut resolved = Vec::new();
+        let mut resolved: Vec<DetectedAccount> = Vec::new();
         for (token, source) in found {
             let api = match DiscordApi::new(&token) {
                 Ok(api) => api,
@@ -431,6 +431,11 @@ impl Worker {
             };
             match api.get_me().await {
                 Ok(user) => {
+                    // Several clients (or old and new logins) can hold a token
+                    // for the same account; list that account once.
+                    if resolved.iter().any(|existing| existing.user.id == user.id) {
+                        continue;
+                    }
                     self.emitter.log(
                         LogLevel::Info,
                         format!("Found {} ({source}).", user.handle()),
