@@ -827,7 +827,13 @@ mod tests {
     fn reads_pe_headers_of_a_real_executable() {
         let exe = std::env::current_exe().unwrap();
         let header = read_pe(&exe).unwrap();
-        assert!(header.file_size > header.size_of_image as u64);
+        let metadata = std::fs::metadata(&exe).unwrap();
+        // `file_size` and `size_of_image` are aligned independently, so neither
+        // is guaranteed to be larger than the other (a debug test binary often
+        // has a slightly larger image size).
+        assert_eq!(header.file_size, metadata.len());
+        assert!(header.file_size > 0);
+        assert!(header.size_of_image > 0);
         assert_ne!(header.headers, [0u8; 32]);
         assert_ne!(header.sections, [0u8; 32]);
     }
